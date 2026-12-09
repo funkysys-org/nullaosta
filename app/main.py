@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from permesso import ed25519
 from permesso.authorization import canonical_json
 
-from . import dnsquery, mailer
+from . import __version__, dnsquery, mailer
 from .store import Store, utcnow
 
 PAGE_CSS = """
@@ -181,7 +181,7 @@ class ConsentService:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     svc = ConsentService(settings)
-    app = FastAPI(title="nullaosta", version="0.1.0",
+    app = FastAPI(title="nullaosta", version=__version__,
                   docs_url=None, redoc_url=None)
     hits: dict[str, list[float]] = {}
 
@@ -571,6 +571,3 @@ e usarla per: {_esc(row['purpose'])}.</p>
 </div></body></html>"""
 
     return app
-
-
-app = create_app()

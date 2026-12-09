@@ -52,6 +52,18 @@ Health response:
 
 The public key is served at `/.well-known/nullaosta.pub`.
 
+## Run without Docker
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+DATA_DIR=./data BASE_URL=http://127.0.0.1:8321 \
+  .venv/bin/uvicorn app.main:create_app --factory --port 8321
+```
+
+The app is a factory on purpose: importing `app.main` has no filesystem
+side effects.
+
 ## API
 
 ### Create a request

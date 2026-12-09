@@ -12,3 +12,5 @@ First standalone release, extracted from `funkysys-org/permesso`
   compatible `.auth.json` artifacts.
 - Hash-chained audit log, one-time links, refusal, resend, cancellation,
   and status reporting.
+- Import-safe app factory: importing `app.main` has no filesystem side
+  effects; the container runs `uvicorn app.main:create_app --factory`.
