@@ -14,3 +14,7 @@ First standalone release, extracted from `funkysys-org/permesso`
   and status reporting.
 - Import-safe app factory: importing `app.main` has no filesystem side
   effects; the container runs `uvicorn app.main:create_app --factory`.
+- Protocol v1: generic receipts carry `schema: nullaosta.grant/v1`;
+  verification rules and deterministic test vectors live in `spec/`.
+- The `permesso-scan` profile is isolated in
+  `app/profiles/permesso_scan.py`; its `.auth.json` format is unchanged.

@@ -135,6 +135,7 @@ For any `subject.app` other than `permesso-scan`, the artifact is:
 ```json
 {
   "grant": {
+    "schema": "nullaosta.grant/v1",
     "service": "nullaosta",
     "grantee": "Studio Fotografico",
     "grantor": "owner@example.org",
@@ -153,6 +154,20 @@ For any `subject.app` other than `permesso-scan`, the artifact is:
 Verify the signature over the canonical JSON of `grant`, then check
 `key_id`, expiry, and the evidence semantics. Canonical JSON is the
 same contract used by Permesso (`permesso.authorization.canonical_json`).
+
+## Protocol and verification
+
+The generic grant schema is versioned as `nullaosta.grant/v1`:
+
+- [specification](spec/grant-v1.md): envelope, canonical JSON,
+  signature, key id, evidence methods, and verification procedure;
+- [test vectors](spec/test-vectors.json): deterministic cross-language
+  inputs and expected signature;
+- [generator](spec/generate_vectors.py): reproduces the vectors.
+
+Permesso's `permesso-scan` artifact is a separate profile
+(`app/profiles/permesso_scan.py`) and intentionally keeps its original
+format. Generic applications use `app/profiles/generic.py`.
 
 ## Use with Permesso
 
@@ -192,6 +207,7 @@ seed never leaves the Nullaosta server.
 
 Nullaosta `v0.1.0` is behavior-compatible with the service shipped in
 `permesso` 0.7.0. The `permesso-scan` artifact format is unchanged.
+Generic receipts now carry the versioned `nullaosta.grant/v1` schema.
 
 ## License
 

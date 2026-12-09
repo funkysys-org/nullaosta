@@ -24,7 +24,7 @@ from pydantic import BaseModel
 from permesso import ed25519
 from permesso.authorization import canonical_json
 
-from . import __version__, dnsquery, mailer
+from . import __version__, artifacts, dnsquery, mailer, profiles
 from .store import Store, utcnow
 
 PAGE_CSS = """
@@ -77,28 +77,6 @@ class CreateRequest(BaseModel):
     grantor_contact: str | None = None
 
 
-def _normalize_ports(value) -> str | None:
-    """'80,443,22' (or a list) → canonical '22,80,443'; None if invalid.
-
-    Ports are part of WHAT the grantor authorizes: they are shown on
-    the consent page and signed into the artifact."""
-    if value is None:
-        return None
-    if isinstance(value, str):
-        raw = [p.strip() for p in value.split(",") if p.strip()]
-    elif isinstance(value, list):
-        raw = [str(p).strip() for p in value]
-    else:
-        return None
-    try:
-        nums = [int(p) for p in raw]
-    except ValueError:
-        return None
-    if not nums or any(n < 1 or n > 65535 for n in nums):
-        return None
-    return ",".join(str(n) for n in sorted(set(nums)))
-
-
 def _esc(text) -> str:
     return _html.escape(str(text), quote=True)
 
@@ -135,47 +113,17 @@ class ConsentService:
         return ed25519.sign(self.seed, canonical_json(payload)).hex()
 
     def artifact_for(self, row, grantor_email: str) -> str:
-        """Signed artifact: permesso-scan .auth.json, or generic receipt."""
-        subject = json.loads(row["subject"])
-        expires = self._grant_expiry(row)
-        if subject.get("app") == "permesso-scan":
-            payload = {
-                "product": "permesso",
-                "target": str(subject.get("target", "")).lower().strip(),
-                "scope": subject.get("scope", "host"),
-                "owner": grantor_email,
-                "issuer": "nullaosta",
-                "evidence": row["evidence"],
-                "issued_at": row["evidence_at"],
-                "expires_at": expires,
-            }
-            ports = _normalize_ports(subject.get("ports"))
-            if ports:
-                # the grantor saw and authorized THESE ports on the
-                # consent page; permesso's gate refuses anything else
-                payload["ports"] = [int(p) for p in ports.split(",")]
-            doc = {"authorization": payload, "signature": self.sign(payload),
-                   "key_id": self.key_id, "scheme": "ed25519"}
-        else:
-            grant = {
-                "service": "nullaosta",
-                "grantee": row["grantee"],
-                "grantor": grantor_email,
-                "purpose": row["purpose"],
-                "subject": subject,
-                "evidence": row["evidence"],
-                "granted_at": row["evidence_at"],
-                "expires_at": expires,
-            }
-            doc = {"grant": grant, "signature": self.sign(grant),
-                   "key_id": self.key_id, "scheme": "ed25519"}
-        return json.dumps(doc, indent=2)
+        """Signed artifact: profile-specific or generic grant."""
+        return json.dumps(
+            artifacts.build(self, row, grantor_email), indent=2)
 
     @staticmethod
-    def _grant_expiry(row) -> str:
+    def grant_expiry(row) -> str:
         granted = dt.datetime.fromisoformat(row["evidence_at"])
         return (granted + dt.timedelta(days=row["days"])
                 ).isoformat(timespec="seconds")
+
+    _grant_expiry = grant_expiry
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -220,34 +168,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def create_request(req: CreateRequest):
         if not req.subject.get("app"):
             raise HTTPException(422, "subject.app is required")
-        if req.subject.get("app") == "permesso-scan":
-            target = str(req.subject.get("target", "")).strip()
-            if not target:
-                raise HTTPException(422, "permesso-scan needs subject.target")
-            req.subject["target"] = target.lower()
-            req.subject.setdefault("scope", "host")
-            # ports: optional but validated — the consent page shows
-            # them and the signed artifact enforces them
-            if req.subject.get("ports") is not None:
-                ports = _normalize_ports(req.subject["ports"])
-                if ports is None:
-                    raise HTTPException(
-                        422, "subject.ports must be comma-separated "
-                             "integers 1-65535 (e.g. '80,443,22')")
-                req.subject["ports"] = ports
+        profile = profiles.get(req.subject.get("app"))
+        if profile is not None:
+            try:
+                req.subject = profile.normalize_request(req.subject)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc))
         created = svc.store.create_request(
             grantee=req.grantee, purpose=req.purpose, subject=req.subject,
             days=req.days, grantor_contact=req.grantor_contact,
             ttl_hours=settings.ttl_hours)
         row = svc.store.by_id(created["id"])
-        txt_name = None
-        if req.subject.get("app") == "permesso-scan":
-            target = req.subject["target"]
-            if "." in target and not target[0].isdigit():
-                txt_name = dnsquery.challenge_name(target)
-                svc.store.db.execute("UPDATE requests SET txt_name=? WHERE id=?",
-                                     (txt_name, created["id"]))
-                svc.store.db.commit()
+        txt_name = profile.challenge_name(req.subject) if profile else None
+        if txt_name:
+            svc.store.db.execute("UPDATE requests SET txt_name=? WHERE id=?",
+                                 (txt_name, created["id"]))
+            svc.store.db.commit()
         svc.store.log("request_created", created["id"], {
             "grantee": req.grantee, "purpose": req.purpose,
             "subject": req.subject})

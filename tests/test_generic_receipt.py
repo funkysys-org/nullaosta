@@ -48,6 +48,7 @@ class GenericReceiptTests(unittest.TestCase):
         doc = art.json()
         self.assertEqual(doc["scheme"], "ed25519")
         grant = doc["grant"]
+        self.assertEqual(grant["schema"], "nullaosta.grant/v1")
         self.assertEqual(grant["service"], "nullaosta")
         self.assertEqual(grant["grantee"], "Studio Fotografico")
         self.assertEqual(grant["grantor"], GRANTOR)
