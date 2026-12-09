@@ -18,3 +18,5 @@ First standalone release, extracted from `funkysys-org/permesso`
   verification rules and deterministic test vectors live in `spec/`.
 - The `permesso-scan` profile is isolated in
   `app/profiles/permesso_scan.py`; its `.auth.json` format is unchanged.
+- This repository is now the canonical Nullaosta source; the copy in
+  `permesso/service` is legacy and retained only for rollback.

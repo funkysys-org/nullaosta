@@ -12,6 +12,9 @@ generic grant with an arbitrary JSON `subject`: photo releases, access
 approvals, document handling, equipment loans, and other digital or
 physical activities that need evidence of consent between two parties.
 
+This is the canonical Nullaosta source. The copy under `permesso/service`
+(tag `v0.7.0`) is legacy and retained only for rollback.
+
 > Nullaosta provides **technical evidence**. Email proves control of a
 > mailbox and DNS proves control of a domain; neither is a certified
 > legal identity. The legal value of a consent flow depends on the
