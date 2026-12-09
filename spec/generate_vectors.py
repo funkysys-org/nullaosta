@@ -31,7 +31,7 @@ def main() -> None:
             "event": "Festa 2026",
             "asset": "DSC_001.jpg",
         },
-        "evidence": "email_click",
+        "evidence": "email_code",
         "granted_at": "2026-12-09T10:00:00+00:00",
         "expires_at": "2027-12-09T10:00:00+00:00",
     }

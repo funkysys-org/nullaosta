@@ -24,8 +24,10 @@ This is the canonical Nullaosta source. The copy under `permesso/service`
 
 - Ed25519-signed artifacts and generic grants.
 - One-time consent links with server-side expiry.
-- Email-click evidence (only when the link was actually emailed) and
-  DNS TXT evidence for the Permesso profile.
+- Email approval requires a 6-digit code delivered with the link;
+  codes are HMAC-protected at rest, limited to 5 attempts, and rotated
+  on resend.
+- DNS TXT evidence for the Permesso profile.
 - Explicit refusal, resend, cancellation, and status reporting.
 - Append-only, hash-chained audit log with tamper detection.
 - Permesso-compatible `.auth.json` artifacts for `permesso-scan`.
@@ -121,9 +123,11 @@ Permesso.
 
 1. The grantor opens `consent_url`.
 2. The page shows requester, purpose, subject, and validity.
-3. The grantor explicitly approves or refuses with a POST.
+3. The grantor enters the 6-digit code received in the same email and
+   explicitly approves with a POST. Refusal remains possible without
+   the code.
 4. Approval is possible only through an available evidence method:
-   - `email_click` when the link was actually emailed to the grantor;
+   - `email_code` when the link was actually emailed to the grantor;
    - `dns_txt` for the Permesso profile when the TXT record is present.
 5. The requester downloads the signed artifact with:
 
@@ -144,7 +148,7 @@ For any `subject.app` other than `permesso-scan`, the artifact is:
     "grantor": "owner@example.org",
     "purpose": "Pubblicazione delle foto dell evento",
     "subject": {"app": "photo-release", "event": "Festa 2026"},
-    "evidence": "email_click",
+    "evidence": "email_code",
     "granted_at": "2026-12-09T10:00:00+00:00",
     "expires_at": "2027-12-09T10:00:00+00:00"
   },
@@ -196,6 +200,12 @@ seed never leaves the Nullaosta server.
 
 - Email proves control of a mailbox; DNS proves control of a domain.
   Neither is a certified legal identity.
+- Email approval uses a 6-digit code sent with the one-time link. The
+  code is stored only as HMAC-SHA-256 keyed by the issuer seed, expires
+  with the link, and is blocked after 5 failed attempts. Resending the
+  email rotates the code and resets the counter. In-flight email
+  consents created before this version have no code: resend the email
+  to issue one.
 - The audit log is hash-chained and tamper-evident, but not yet
   timestamped by an RFC 3161 authority.
 - Protect `data/nullaosta.seed` like any other private key.

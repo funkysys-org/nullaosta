@@ -2,18 +2,20 @@
 
 A general authorization service: a grantee asks for consent, the grantor
 grants it through a verifiable challenge (DNS TXT = domain control, or a
-one-time emailed link = person assent), and the service issues signed,
-tamper-evident artifacts. The first application profile is "permesso-scan"
-(its output is exactly the .auth.json permesso's gate verifies); any other
-subject gets a signed generic receipt.
+one-time emailed link plus 6-digit code = person assent), and the service
+issues signed, tamper-evident artifacts. The first application profile is
+"permesso-scan" (its output is exactly the .auth.json permesso's gate
+verifies); any other subject gets a signed generic receipt.
 """
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
 import html as _html
+import hmac
 import json
 import os
+import secrets
 import time
 from dataclasses import dataclass
 
@@ -27,6 +29,8 @@ from permesso.authorization import canonical_json
 from . import __version__, artifacts, dnsquery, mailer, profiles
 from .store import Store, utcnow
 
+MAX_EMAIL_CODE_ATTEMPTS = 5
+
 PAGE_CSS = """
 body{font-family:system-ui,sans-serif;max-width:680px;margin:40px auto;padding:0 20px;color:#1a2332}
 h1{font-size:1.5rem}h2{font-size:1.05rem;margin-top:1.6rem}
@@ -35,7 +39,7 @@ code{background:#f1f4f8;padding:2px 6px;border-radius:4px;word-break:break-all;d
 button{background:#14273d;color:#fff;border:0;padding:10px 18px;border-radius:6px;font-size:1rem;cursor:pointer}
 button.sec{background:#fff;color:#14273d;border:1px solid #c6d0dd}
 input[type=email],input[type=text]{width:100%;padding:9px;border:1px solid #c6d0dd;border-radius:6px;margin:8px 0}
-.muted{color:#5b6470;font-size:.85rem}.ok{color:#2e7d32;font-weight:600}
+.muted{color:#5b6470;font-size:.85rem}.ok{color:#2e7d32;font-weight:600}.err{color:#c62828;font-weight:600}
 """
 
 LOGO = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="26" '
@@ -112,6 +116,26 @@ class ConsentService:
     def sign(self, payload: dict) -> str:
         return ed25519.sign(self.seed, canonical_json(payload)).hex()
 
+    def new_email_code(self) -> str:
+        """Six-digit numeric code, zero-padded, from a CSPRNG."""
+        return f"{secrets.randbelow(1_000_000):06d}"
+
+    def hash_email_code(self, code: str) -> str:
+        """HMAC the low-entropy code with the issuer seed.
+
+        A database-only leak cannot brute-force the code without the seed.
+        """
+        return hmac.new(
+            self.seed, b"nullaosta-email-code:" + code.encode(),
+            hashlib.sha256).hexdigest()
+
+    def verify_email_code(self, row, code: str) -> bool:
+        expected = row["email_code_hash"]
+        if not expected:
+            return False
+        return hmac.compare_digest(str(expected),
+                                   self.hash_email_code(code))
+
     def artifact_for(self, row, grantor_email: str) -> str:
         """Signed artifact: profile-specific or generic grant."""
         return json.dumps(
@@ -174,10 +198,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 req.subject = profile.normalize_request(req.subject)
             except ValueError as exc:
                 raise HTTPException(422, str(exc))
+        email_code = svc.new_email_code() if req.grantor_contact else None
         created = svc.store.create_request(
             grantee=req.grantee, purpose=req.purpose, subject=req.subject,
             days=req.days, grantor_contact=req.grantor_contact,
-            ttl_hours=settings.ttl_hours)
+            ttl_hours=settings.ttl_hours,
+            email_code_hash=(svc.hash_email_code(email_code)
+                             if email_code else None))
         row = svc.store.by_id(created["id"])
         txt_name = profile.challenge_name(req.subject) if profile else None
         if txt_name:
@@ -194,7 +221,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 to=req.grantor_contact, grantee=req.grantee,
                 purpose=req.purpose, url=consent_url,
                 expires=row["expires_at"], txt_name=txt_name,
-                txt_value=created["txt_value"] if txt_name else None)
+                txt_value=created["txt_value"] if txt_name else None,
+                code=email_code)
             if emailed:
                 svc.store.mark_emailed(created["id"])
                 svc.store.log("email_sent", created["id"],
@@ -261,14 +289,29 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return HTMLResponse(_page_done(row, "DNS"))
 
     @app.post("/consent/{token}/email")
-    def consent_email(token: str, email: str = Form("")):
+    def consent_email(token: str, code: str = Form("")):
         row, err = _live_consent(token)
         if err:
             return err
         if row["status"] != "emailed":
             raise HTTPException(409, "email confirmation only for emailed links")
-        _complete(row, "email_click", row["grantor_contact"] or email)
-        return HTMLResponse(_page_done(svc.store.by_id(row["id"]), "e-mail"))
+        if not row["email_code_hash"]:
+            raise HTTPException(409, "email code not available for this request")
+        if row["email_code_attempts"] >= MAX_EMAIL_CODE_ATTEMPTS:
+            return HTMLResponse(_page_consent(
+                row, token,
+                error="Troppi tentativi. Chiedi al richiedente di reinviare "
+                      "il link."), status_code=429)
+        if not svc.verify_email_code(row, code.strip()):
+            attempts = svc.store.bump_email_code_attempts(row["id"])
+            svc.store.log("email_code_failed", row["id"],
+                          {"attempts": attempts})
+            row = svc.store.by_id(row["id"])
+            return HTMLResponse(_page_consent(
+                row, token, error="Codice non valido."), status_code=403)
+        _complete(row, "email_code", row["grantor_contact"] or "")
+        return HTMLResponse(_page_done(
+            svc.store.by_id(row["id"]), "e-mail + codice"))
 
     @app.post("/consent/{token}/deny")
     def consent_deny(token: str, reason: str = Form("")):
@@ -326,10 +369,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(403, "url does not match this request")
         if not mailer.smtp_configured():
             return {"emailed": False, "reason": "smtp_not_configured"}
+        code = svc.new_email_code()
+        svc.store.set_email_code(rid, svc.hash_email_code(code))
         ok = mailer.send_link(
             to=row["grantor_contact"], grantee=row["grantee"],
             purpose=row["purpose"], url=url, expires=row["expires_at"],
-            txt_name=row["txt_name"], txt_value=row["txt_value"])
+            txt_name=row["txt_name"], txt_value=row["txt_value"],
+            code=code)
         if ok:
             svc.store.mark_emailed(rid)
             svc.store.log("email_sent", rid,
@@ -403,7 +449,7 @@ perimetro, finestra di validità. Un link monouso — e una sfida — partono da
 <div class='step'><span class='n'>2</span><h2>Chi concede, prova</h2>
 <p class='muted'>Il consenso si completa con una sfida verificabile: il record
 TXT sul proprio dominio (controllo del dominio) oppure il link ricevuto per
-e-mail (consenso della persona).</p></div>
+e-mail insieme al codice di 6 cifre (consenso della persona).</p></div>
 <div class='step'><span class='n'>3</span><h2>La prova resta</h2>
 <p class='muted'>L'autorizzazione firmata (Ed25519) è scaricabile e verificabile
 offline da terzi. Ogni evento finisce in un registro a catena di hash che
@@ -440,7 +486,7 @@ href='https://funkysys-org.github.io/permesso/'>permesso</a> · funkysys-org</fo
 Puoi chiudere questa pagina.</p>
 </div></body></html>"""
 
-    def _page_consent(row, token: str) -> str:
+    def _page_consent(row, token: str, error: str | None = None) -> str:
         subject = json.loads(row["subject"])
         details = "".join(
             f"<li><b>{_esc(k)}</b>: {_esc(v)}</li>"
@@ -462,17 +508,35 @@ Puoi chiudere questa pagina.</p>
                          "questo tipo di destinazione.</p>")
         email_block = ""
         if row["status"] == "emailed":
-            email_block = f"""
-<h2>Opzione B — via e-mail (chi ha ricevuto il link autorizza)</h2>
-<div class='box'>
-<p>Stai autorizzando come <b>{_esc(row['grantor_contact'])}</b>.</p>
-<form method='post' action='/consent/{_esc(token)}/email'>
-<button type='submit'>Autorizza</button>
-</form>
+            deny_form = f"""
 <form method='post' action='/consent/{_esc(token)}/deny' style='margin-top:8px'>
 <input type='text' name='reason' placeholder='motivo del rifiuto (facoltativo)'>
 <button type='submit' class='sec'>Rifiuta</button>
-</form></div>"""
+</form>"""
+            if row["email_code_attempts"] >= MAX_EMAIL_CODE_ATTEMPTS:
+                email_block = f"""
+<h2>Opzione B — via e-mail (link + codice)</h2>
+<div class='box'>
+<p class='err'>Troppi tentativi di codice.</p>
+<p>Chiedi al richiedente di reinviare il link: riceverai un nuovo codice.</p>
+{deny_form}
+</div>"""
+            else:
+                error_html = (
+                    f"<p class='err'>{_esc(error)}</p>" if error else "")
+                email_block = f"""
+<h2>Opzione B — via e-mail (link + codice)</h2>
+<div class='box'>
+<p>Stai autorizzando come <b>{_esc(row['grantor_contact'])}</b>.</p>
+{error_html}
+<p>Inserisci il codice di 6 cifre arrivato nella stessa e-mail del link.</p>
+<form method='post' action='/consent/{_esc(token)}/email'>
+<input type='text' name='code' inputmode='numeric' pattern='[0-9]{{6}}'
+       maxlength='6' autocomplete='one-time-code' placeholder='123456' required>
+<button type='submit'>Autorizza con codice</button>
+</form>
+{deny_form}
+</div>"""
         elif row["status"] == "pending":
             email_block = ("<p class='muted'>Per autorizzare via e-mail, chiedi "
                            "al richiedente di inviare il link alla tua "

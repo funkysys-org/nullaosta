@@ -1,11 +1,11 @@
-"""Optional outbound mail: delivers the one-time consent link.
+"""Optional outbound mail: delivers the one-time consent link and code.
 
 Configured purely via environment (SMTP_HOST etc.). When SMTP_HOST is
 empty the service runs in DNS-challenge-only mode and sending is skipped.
 The email is self-sufficient: it carries the DNS challenge (when the
-target has one) and the one-time link. Approval itself always happens
-on the consent page (POST) — never by opening the link — because mail
-security scanners pre-open links.
+target has one), the one-time link, and the 6-digit approval code.
+Approval always happens on the consent page (POST) — never by opening
+the link — because mail security scanners pre-open links.
 """
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ _LINK_TEXT = """Ciao,
 
     {purpose}
 
+{code_block}
 Apri questa pagina per leggere i dettagli e autorizzare o rifiutare:
 
     {url}
@@ -36,6 +37,7 @@ max-width:560px;margin:0 auto;color:#1a2332">
 <h2 style="color:#14273d">Richiesta di autorizzazione</h2>
 <p><b>{grantee}</b> ha chiesto la tua autorizzazione:</p>
 <p>{purpose}</p>
+{code_block}
 {txt_block}
 <p style="margin:24px 0"><a href="{url}" style="background:#14273d;
 color:#fff;padding:12px 22px;border-radius:6px;text-decoration:none;
@@ -66,9 +68,28 @@ def _txt_html(txt_name: str | None, txt_value: str | None) -> str:
             f"{html.escape(txt_value)}&quot;</pre>")
 
 
+def _code_text(code: str | None) -> str:
+    if not code:
+        return ""
+    return ("Il tuo codice di conferma è:\n\n"
+            f"    {code}\n\n"
+            "Inseriscilo nella pagina del link per autorizzare.\n")
+
+
+def _code_html(code: str | None) -> str:
+    if not code:
+        return ""
+    return ("<p>Il tuo codice di conferma è:</p>"
+            "<p style='font-size:1.6rem;letter-spacing:.2em;"
+            "font-family:monospace'><b>"
+            f"{html.escape(code)}</b></p>"
+            "<p>Inseriscilo nella pagina del link per autorizzare.</p>")
+
+
 def build_message(to: str, grantee: str, purpose: str, url: str,
                   expires: str, txt_name: str | None = None,
-                  txt_value: str | None = None) -> EmailMessage:
+                  txt_value: str | None = None,
+                  code: str | None = None) -> EmailMessage:
     sender = os.environ.get("SMTP_FROM", "nullaosta@localhost").strip()
     msg = EmailMessage()
     msg["From"] = f"nullaosta <{sender}>"
@@ -76,17 +97,20 @@ def build_message(to: str, grantee: str, purpose: str, url: str,
     msg["Subject"] = f"Richiesta di autorizzazione — {grantee}"
     msg.set_content(_LINK_TEXT.format(
         grantee=grantee, purpose=purpose, url=url, expires=expires,
-        txt_block=_txt_text(txt_name, txt_value)))
+        txt_block=_txt_text(txt_name, txt_value),
+        code_block=_code_text(code)))
     msg.add_alternative(_LINK_HTML.format(
         grantee=html.escape(grantee), purpose=html.escape(purpose),
         url=html.escape(url), expires=html.escape(expires),
-        txt_block=_txt_html(txt_name, txt_value)), subtype="html")
+        txt_block=_txt_html(txt_name, txt_value),
+        code_block=_code_html(code)), subtype="html")
     return msg
 
 
 def send_link(to: str, grantee: str, purpose: str, url: str,
               expires: str, txt_name: str | None = None,
-              txt_value: str | None = None) -> bool:
+              txt_value: str | None = None,
+              code: str | None = None) -> bool:
     """Send the consent link; returns True when actually delivered."""
     host = os.environ.get("SMTP_HOST", "").strip()
     if not host:
@@ -95,7 +119,7 @@ def send_link(to: str, grantee: str, purpose: str, url: str,
     user = os.environ.get("SMTP_USER", "").strip()
     password = os.environ.get("SMTP_PASS", "").strip()
     msg = build_message(to, grantee, purpose, url, expires,
-                        txt_name, txt_value)
+                        txt_name, txt_value, code)
     try:
         with smtplib.SMTP(host, port, timeout=15) as smtp:
             smtp.starttls()

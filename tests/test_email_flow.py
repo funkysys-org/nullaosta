@@ -55,17 +55,19 @@ class EmailContentTests(unittest.TestCase):
                 url="http://test/consent/tok123",
                 expires="2026-12-08T15:00:00+00:00",
                 txt_name="_permesso-verify.client-site.it",
-                txt_value="txt-value-123")
+                txt_value="txt-value-123", code="123456")
         self.assertTrue(ok)
         msg = smtp.return_value.__enter__.return_value.send_message.call_args[0][0]
         text = msg.get_body(preferencelist=("plain",)).get_content()
         self.assertIn("_permesso-verify.client-site.it", text)
         self.assertIn("txt-value-123", text)
         self.assertIn("http://test/consent/tok123", text)
+        self.assertIn("123456", text)
         html = msg.get_body(preferencelist=("html",)).get_content()
         self.assertIn("http://test/consent/tok123", html)
         self.assertIn("autorizz", html.lower())
         self.assertIn("txt-value-123", html)
+        self.assertIn("123456", html)
 
     def test_email_without_txt_omits_dns_block(self):
         with mock.patch.dict("os.environ", {"SMTP_HOST": "smtp.test"}), \
@@ -75,9 +77,11 @@ class EmailContentTests(unittest.TestCase):
                 to=GRANTOR, grantee="Studio Fotografico",
                 purpose="Pubblicazione foto",
                 url="http://test/consent/tok123",
-                expires="2026-12-08T15:00:00+00:00")
+                expires="2026-12-08T15:00:00+00:00", code="123456")
         msg = smtp.return_value.__enter__.return_value.send_message.call_args[0][0]
         self.assertNotIn("TXT", msg.get_body(
+            preferencelist=("plain",)).get_content())
+        self.assertIn("123456", msg.get_body(
             preferencelist=("plain",)).get_content())
 
 
@@ -87,13 +91,14 @@ class EmailConsentFlowTests(unittest.TestCase):
         self.client = make_client(self.tmp)
 
     def _emailed_request(self, target="client-site.it"):
-        with mock.patch.object(mailer, "send_link", return_value=True), \
+        with mock.patch.object(mailer, "send_link", return_value=True) as snd, \
              mock.patch.object(mailer, "smtp_configured", return_value=True):
-            return request_scan_permission(
+            req = request_scan_permission(
                 self.client, target=target, contact=GRANTOR)
+        return req, snd.call_args.kwargs["code"]
 
     def test_consent_page_has_approve_and_deny_without_email_field(self):
-        req = self._emailed_request()
+        req, _code = self._emailed_request()
         token = req["consent_url"].split("/")[-1]
         page = self.client.get(req["consent_url"])
         self.assertEqual(page.status_code, 200)
@@ -101,20 +106,23 @@ class EmailConsentFlowTests(unittest.TestCase):
         self.assertIn(f"/consent/{token}/deny", page.text)
         self.assertIn("Autorizza", page.text)
         self.assertIn("Rifiuta", page.text)
-        # the email form must not ask the grantor to retype the address
+        # the email form asks for the code, not a retyped address
         email_form = page.text.split(
             f"action='/consent/{token}/email'")[1].split("</form>")[0]
         self.assertNotIn("name='email'", email_form)
+        self.assertIn("name='code'", email_form)
+        self.assertIn("inputmode='numeric'", email_form)
 
-    def test_email_approval_needs_no_retyped_email(self):
-        req = self._emailed_request()
+    def test_email_approval_with_code(self):
+        req, code = self._emailed_request()
         token = req["consent_url"].split("/")[-1]
-        page = self.client.post(f"/consent/{token}/email")
+        page = self.client.post(f"/consent/{token}/email",
+                                data={"code": code})
         self.assertEqual(page.status_code, 200, page.text)
         art = self.client.get(
             f"/requests/{req['request_id']}/artifact",
             params={"key": req["operator_secret"]}).json()
-        self.assertEqual(art["authorization"]["evidence"], "email_click")
+        self.assertEqual(art["authorization"]["evidence"], "email_code")
         self.assertEqual(art["authorization"]["owner"], GRANTOR)
 
     def test_email_path_still_refused_for_non_emailed_link(self):
@@ -125,7 +133,7 @@ class EmailConsentFlowTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 409)
 
     def test_deny_flow(self):
-        req = self._emailed_request()
+        req, _code = self._emailed_request()
         token = req["consent_url"].split("/")[-1]
         page = self.client.post(f"/consent/{token}/deny",
                                 data={"reason": "non mi interessa"})
@@ -142,7 +150,7 @@ class EmailConsentFlowTests(unittest.TestCase):
             self.client.get(req["consent_url"]).status_code, 410)
 
     def test_resend_requires_secret_and_sends(self):
-        req = self._emailed_request()
+        req, old_code = self._emailed_request()
         rid = req["request_id"]
         wrong = self.client.post(
             f"/requests/{rid}/resend",
@@ -157,9 +165,19 @@ class EmailConsentFlowTests(unittest.TestCase):
         self.assertEqual(ok.status_code, 200)
         self.assertTrue(ok.json()["emailed"])
         self.assertTrue(snd.called)
+        new_code = snd.call_args.kwargs["code"]
+        self.assertRegex(new_code, r"^\d{6}$")
+        token = req["consent_url"].split("/")[-1]
+        # the old code is dead, the new one works
+        self.assertEqual(self.client.post(
+            f"/consent/{token}/email",
+            data={"code": old_code}).status_code, 403)
+        self.assertEqual(self.client.post(
+            f"/consent/{token}/email",
+            data={"code": new_code}).status_code, 200)
 
     def test_cancel_kills_the_link(self):
-        req = self._emailed_request()
+        req, _code = self._emailed_request()
         rid = req["request_id"]
         r = self.client.post(f"/requests/{rid}/cancel",
                              params={"key": req["operator_secret"]})
@@ -173,7 +191,7 @@ class EmailConsentFlowTests(unittest.TestCase):
         self.assertEqual(status["status"], "cancelled")
 
     def test_status_reports_expired(self):
-        req = self._emailed_request()
+        req, _code = self._emailed_request()
         import sqlite3
         con = sqlite3.connect(str(Path(self.tmp) / "nullaosta.db"))
         con.execute("UPDATE requests SET expires_at='2020-01-01T00:00:00+00:00'")
@@ -187,9 +205,9 @@ class EmailConsentFlowTests(unittest.TestCase):
         self.assertIn("scadut", page.text.lower())
 
     def test_used_link_page_says_already_used(self):
-        req = self._emailed_request()
+        req, code = self._emailed_request()
         token = req["consent_url"].split("/")[-1]
-        self.client.post(f"/consent/{token}/email")
+        self.client.post(f"/consent/{token}/email", data={"code": code})
         page = self.client.get(req["consent_url"])
         self.assertEqual(page.status_code, 410)
         self.assertIn("già", page.text.lower())

@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS requests (
     artifact TEXT,
     txt_name TEXT,
     txt_value TEXT,
+    email_code_hash TEXT,
+    email_code_attempts INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );
@@ -75,6 +77,15 @@ class Store:
             if "note" not in cols:
                 self.db.execute("ALTER TABLE requests ADD COLUMN note TEXT")
                 self.db.commit()
+            if "email_code_hash" not in cols:
+                self.db.execute(
+                    "ALTER TABLE requests ADD COLUMN email_code_hash TEXT")
+                self.db.commit()
+            if "email_code_attempts" not in cols:
+                self.db.execute(
+                    "ALTER TABLE requests ADD COLUMN email_code_attempts "
+                    "INTEGER NOT NULL DEFAULT 0")
+                self.db.commit()
             row = self.db.execute(
                 "SELECT hash FROM log ORDER BY seq DESC LIMIT 1").fetchone()
             self._head = row["hash"] if row else None
@@ -118,7 +129,8 @@ class Store:
     # -- requests -------------------------------------------------------
     def create_request(self, grantee: str, purpose: str, subject: dict,
                        days: int, grantor_contact: str | None,
-                       ttl_hours: float) -> dict:
+                       ttl_hours: float,
+                       email_code_hash: str | None = None) -> dict:
         rid = secrets.token_hex(6)
         consent_token = secrets.token_urlsafe(32)
         operator_secret = secrets.token_urlsafe(24)
@@ -139,6 +151,8 @@ class Store:
                            ).isoformat(timespec="seconds"),
             "txt_name": None,
             "txt_value": txt_value,
+            "email_code_hash": email_code_hash,
+            "email_code_attempts": 0,
         }
         cols = ",".join(row)
         self.db.execute(
@@ -160,6 +174,22 @@ class Store:
     def mark_emailed(self, rid: str) -> None:
         self.db.execute("UPDATE requests SET status='emailed' WHERE id=?", (rid,))
         self.db.commit()
+
+    def set_email_code(self, rid: str, code_hash: str) -> None:
+        self.db.execute(
+            "UPDATE requests SET email_code_hash=?, email_code_attempts=0 "
+            "WHERE id=?", (code_hash, rid))
+        self.db.commit()
+
+    def bump_email_code_attempts(self, rid: str) -> int:
+        self.db.execute(
+            "UPDATE requests SET email_code_attempts=email_code_attempts+1 "
+            "WHERE id=?", (rid,))
+        self.db.commit()
+        row = self.db.execute(
+            "SELECT email_code_attempts FROM requests WHERE id=?",
+            (rid,)).fetchone()
+        return int(row["email_code_attempts"]) if row else 0
 
     def complete_consent(self, rid: str, evidence: str,
                          grantor_email: str, artifact: str) -> None:

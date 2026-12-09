@@ -20,3 +20,9 @@ First standalone release, extracted from `funkysys-org/permesso`
   `app/profiles/permesso_scan.py`; its `.auth.json` format is unchanged.
 - This repository is now the canonical Nullaosta source; the copy in
   `permesso/service` is legacy and retained only for rollback.
+- Email approval now requires a 6-digit code delivered with the
+  one-time link. Codes are CSPRNG-generated, HMAC-protected at rest,
+  limited to 5 failed attempts, and rotated on resend. New evidence
+  method: `email_code` (`email_click` remains as legacy evidence).
+  In-flight email consents created before this version have no code:
+  resend the email to issue one.

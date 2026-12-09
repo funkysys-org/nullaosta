@@ -148,18 +148,20 @@ class BridgeScanFlowTest(unittest.TestCase):
         self.assertEqual(resp.status_code, 422)
 
     def test_email_path_when_link_was_emailed(self):
-        with mock.patch.object(mailer, "send_link", return_value=True), \
+        with mock.patch.object(mailer, "send_link", return_value=True) as snd, \
              mock.patch.object(mailer, "smtp_configured", return_value=True):
             req = request_scan_permission(self.client, contact=GRANTOR)
         self.assertTrue(req["emailed"])
+        code = snd.call_args.kwargs["code"]
+        self.assertRegex(code, r"^\d{6}$")
         token = req["consent_url"].split("/")[-1]
         page = self.client.post(f"/consent/{token}/email",
-                                data={"email": GRANTOR})
+                                data={"code": code})
         self.assertEqual(page.status_code, 200, page.text)
         art = self.client.get(f"/requests/{req['request_id']}/artifact",
                               params={"key": req["operator_secret"]})
         doc = art.json()
-        self.assertEqual(doc["authorization"]["evidence"], "email_click")
+        self.assertEqual(doc["authorization"]["evidence"], "email_code")
         _, trusted = pin_service_key(self.client, self.tmp)
         auth_dir = self.tmp / "auths"
         auth_dir.mkdir()
@@ -167,7 +169,7 @@ class BridgeScanFlowTest(unittest.TestCase):
         payload = authz.verify("client-site.it", b"k" * 32, str(auth_dir),
                                key_path=str(self.tmp / "local.key"),
                                trusted_dir=trusted)
-        self.assertEqual(payload["evidence"], "email_click")
+        self.assertEqual(payload["evidence"], "email_code")
 
     def test_email_path_refused_for_non_emailed_link(self):
         req = request_scan_permission(self.client, contact=GRANTOR)  # no SMTP

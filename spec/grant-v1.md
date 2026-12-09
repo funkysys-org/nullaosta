@@ -95,8 +95,9 @@ A verifier MUST:
 
 | Method | Meaning | Limits |
 |---|---|---|
-| `email_click` | The one-time link was sent to `grantor_contact`; the grantor approved with an explicit POST. | Proves control of the mailbox, not legal identity. |
+| `email_code` | The one-time link and a 6-digit code were sent to `grantor_contact`; the grantor entered the code on the consent page and approved with an explicit POST. | Proves control of the mailbox and possession of the code, not legal identity. |
 | `dns_txt` | A TXT record containing the challenge was published at `_permesso-verify.<target>`. | Proves control of the DNS zone, not legal identity. Permesso profile only. |
+| `email_click` | Legacy: the one-time link was sent and approved without a code. | Kept for receipts issued before `email_code`; lower assurance. |
 
 Unknown evidence methods MUST be treated as opaque strings. Applications
 decide whether they are acceptable; they are not implicitly stronger or
@@ -125,6 +126,10 @@ applied to this envelope.
 
 - The issuer seed is the root of trust; protect it as a private key.
 - Consent links are one-time and expire server-side.
+- Email approval requires a 6-digit code sent with the link. Codes are
+  generated with a CSPRNG, stored only as HMAC-SHA-256 keyed by the
+  issuer seed, and limited to 5 failed attempts. Resending the email
+  rotates the code and resets the counter.
 - The audit log is hash-chained and tamper-evident, but not yet
   timestamped by an RFC 3161 authority.
 - Cryptographic evidence does not by itself establish legal identity or

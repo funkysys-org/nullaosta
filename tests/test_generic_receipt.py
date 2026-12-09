@@ -24,7 +24,7 @@ class GenericReceiptTests(unittest.TestCase):
         subject = {"app": "photo-release", "event": "Festa 2026",
                    "asset": "DSC_001.jpg"}
         with mock.patch.object(mailer, "smtp_configured", return_value=True), \
-             mock.patch.object(mailer, "send_link", return_value=True):
+             mock.patch.object(mailer, "send_link", return_value=True) as snd:
             resp = self.client.post("/requests", json={
                 "grantee": "Studio Fotografico",
                 "purpose": "Pubblicazione delle foto dell'evento",
@@ -36,9 +36,11 @@ class GenericReceiptTests(unittest.TestCase):
         req = resp.json()
         self.assertTrue(req["emailed"])
         self.assertIsNone(req["txt_name"])
+        code = snd.call_args.kwargs["code"]
 
         token = req["consent_url"].split("/")[-1]
-        page = self.client.post(f"/consent/{token}/email")
+        page = self.client.post(f"/consent/{token}/email",
+                                data={"code": code})
         self.assertEqual(page.status_code, 200, page.text)
 
         art = self.client.get(
@@ -53,7 +55,7 @@ class GenericReceiptTests(unittest.TestCase):
         self.assertEqual(grant["grantee"], "Studio Fotografico")
         self.assertEqual(grant["grantor"], GRANTOR)
         self.assertEqual(grant["subject"], subject)
-        self.assertEqual(grant["evidence"], "email_click")
+        self.assertEqual(grant["evidence"], "email_code")
         self.assertIn("expires_at", grant)
 
         pub = self.client.get("/.well-known/nullaosta.pub").content

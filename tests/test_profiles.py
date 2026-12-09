@@ -39,7 +39,7 @@ class ProfileRegistryTests(unittest.TestCase):
         svc.sign.return_value = "sig"
         svc.key_id = "kid"
         svc.grant_expiry.return_value = "2027-01-01T00:00:00+00:00"
-        row = {"grantee": "G", "purpose": "P", "evidence": "email_click",
+        row = {"grantee": "G", "purpose": "P", "evidence": "email_code",
                "evidence_at": "2026-01-01T00:00:00+00:00", "days": 30}
         doc = generic.artifact(svc, row, "grantor@example.org",
                                {"app": "photo-release"})
