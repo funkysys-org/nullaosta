@@ -57,6 +57,25 @@ Health response:
 
 The public key is served at `/.well-known/nullaosta.pub`.
 
+## Container image (GHCR)
+
+Multi-arch images (`linux/amd64`, `linux/arm64`) are published to
+`ghcr.io/funkysys-org/nullaosta`:
+
+- `latest` and `main` — current default branch;
+- `0.1.0`, `0.1` — release tags;
+- `sha-<short>` — every build.
+
+```bash
+docker pull ghcr.io/funkysys-org/nullaosta:0.1.0
+docker run --rm \
+  -p 127.0.0.1:8321:8321 \
+  -e BASE_URL=http://127.0.0.1:8321 \
+  -e ADMIN_TOKEN=change-me \
+  -v "$PWD/data:/data" \
+  ghcr.io/funkysys-org/nullaosta:0.1.0
+```
+
 ## Run without Docker
 
 ```bash
