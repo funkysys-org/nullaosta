@@ -1,0 +1,14 @@
+# Changelog
+
+## v0.1.0 — 2026-12-09
+
+First standalone release, extracted from `funkysys-org/permesso`
+(`service/`).
+
+- Behavior-compatible with the Nullaosta service shipped in Permesso
+  0.7.0.
+- Generic Ed25519-signed consent receipts for arbitrary `subject.app`.
+- Permesso `permesso-scan` profile with DNS/email evidence and
+  compatible `.auth.json` artifacts.
+- Hash-chained audit log, one-time links, refusal, resend, cancellation,
+  and status reporting.

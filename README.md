@@ -1,0 +1,186 @@
+# Nullaosta
+
+Self-hosted **consent authority** with cryptographic proof. Nullaosta
+turns a consent ceremony into a signed, verifiable artifact: a requester
+(*grantee*) asks for authorization, the grantor approves or refuses
+through a one-time link, and the service issues an Ed25519-signed
+receipt with a hash-chained audit log.
+
+Nullaosta is application-agnostic. [Permesso](https://github.com/funkysys-org/permesso)
+is the first profile (`permesso-scan`), but any application can request a
+generic grant with an arbitrary JSON `subject`: photo releases, access
+approvals, document handling, equipment loans, and other digital or
+physical activities that need evidence of consent between two parties.
+
+> Nullaosta provides **technical evidence**. Email proves control of a
+> mailbox and DNS proves control of a domain; neither is a certified
+> legal identity. The legal value of a consent flow depends on the
+> evidence method, the process around it, and the applicable law.
+
+## Features
+
+- Ed25519-signed artifacts and generic grants.
+- One-time consent links with server-side expiry.
+- Email-click evidence (only when the link was actually emailed) and
+  DNS TXT evidence for the Permesso profile.
+- Explicit refusal, resend, cancellation, and status reporting.
+- Append-only, hash-chained audit log with tamper detection.
+- Permesso-compatible `.auth.json` artifacts for `permesso-scan`.
+- SQLite storage; no external services required.
+
+## Quickstart (Docker Compose)
+
+```bash
+git clone https://github.com/funkysys-org/nullaosta.git
+cd nullaosta
+cp .env.example .env
+$EDITOR .env          # set ADMIN_TOKEN, BASE_URL, optional SMTP
+docker compose up -d --build
+curl -fsS http://127.0.0.1:8321/healthz; echo
+```
+
+The compose file publishes only on `127.0.0.1:8321`; put your TLS
+reverse proxy in front of it. The `./data` volume contains the SQLite
+database and the issuer seed: **back it up**. The seed is the service
+identity; losing it means a new `key_id`.
+
+Health response:
+
+```json
+{"ok": true, "key_id": "..."}
+```
+
+The public key is served at `/.well-known/nullaosta.pub`.
+
+## API
+
+### Create a request
+
+```bash
+curl -fsS -X POST http://127.0.0.1:8321/requests \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "grantee": "Studio Fotografico",
+    "purpose": "Pubblicazione delle foto dell evento",
+    "subject": {"app": "photo-release", "event": "Festa 2026"},
+    "days": 365,
+    "grantor_contact": "owner@example.org"
+  }'
+```
+
+`subject` must contain an `app` string. Everything else is
+application-defined JSON and is shown on the consent page and signed
+into the receipt.
+
+The response contains:
+
+- `request_id`;
+- `consent_url` — the one-time link for the grantor;
+- `operator_secret` — required to fetch the artifact or manage the
+  request; store it safely;
+- `emailed` — whether the link was actually sent;
+- `expires_at` — link expiry.
+
+For the Permesso profile, use:
+
+```json
+{
+  "grantee": "Agenzia Demo",
+  "purpose": "Scansione di sicurezza autorizzata",
+  "subject": {
+    "app": "permesso-scan",
+    "target": "client-site.it",
+    "scope": "host",
+    "ports": "80,443"
+  },
+  "days": 30,
+  "grantor_contact": "owner@client-site.it"
+}
+```
+
+This profile also returns a DNS TXT challenge (`txt_name`,
+`txt_value`) and issues the exact `.auth.json` format verified by
+Permesso.
+
+### Consent ceremony
+
+1. The grantor opens `consent_url`.
+2. The page shows requester, purpose, subject, and validity.
+3. The grantor explicitly approves or refuses with a POST.
+4. Approval is possible only through an available evidence method:
+   - `email_click` when the link was actually emailed to the grantor;
+   - `dns_txt` for the Permesso profile when the TXT record is present.
+5. The requester downloads the signed artifact with:
+
+```bash
+curl -fsS "http://127.0.0.1:8321/requests/<request_id>/artifact?key=<operator_secret>"
+```
+
+### Generic receipt
+
+For any `subject.app` other than `permesso-scan`, the artifact is:
+
+```json
+{
+  "grant": {
+    "service": "nullaosta",
+    "grantee": "Studio Fotografico",
+    "grantor": "owner@example.org",
+    "purpose": "Pubblicazione delle foto dell evento",
+    "subject": {"app": "photo-release", "event": "Festa 2026"},
+    "evidence": "email_click",
+    "granted_at": "2026-12-09T10:00:00+00:00",
+    "expires_at": "2027-12-09T10:00:00+00:00"
+  },
+  "signature": "<hex Ed25519 signature>",
+  "key_id": "<issuer key fingerprint>",
+  "scheme": "ed25519"
+}
+```
+
+Verify the signature over the canonical JSON of `grant`, then check
+`key_id`, expiry, and the evidence semantics. Canonical JSON is the
+same contract used by Permesso (`permesso.authorization.canonical_json`).
+
+## Use with Permesso
+
+On each machine that runs Permesso:
+
+```bash
+pip install permesso==0.7.0
+curl -fsS https://nullaosta.example.org/.well-known/nullaosta.pub \
+  -o nullaosta.pub
+permesso authority add nullaosta.pub --name nullaosta
+```
+
+Save the downloaded `permesso-scan` artifact as:
+
+```text
+~/.permesso/authorizations/<target>.auth.json
+```
+
+Permesso verifies it offline with the pinned public key. The private
+seed never leaves the Nullaosta server.
+
+## Security and limits
+
+- Email proves control of a mailbox; DNS proves control of a domain.
+  Neither is a certified legal identity.
+- The audit log is hash-chained and tamper-evident, but not yet
+  timestamped by an RFC 3161 authority.
+- Protect `data/nullaosta.seed` like any other private key.
+- Generic applications currently use email evidence when SMTP and
+  `grantor_contact` are configured. DNS challenges are specific to the
+  Permesso profile in this release.
+- Consent for physical activities may need stronger evidence methods
+  (operator attestation, documents, WebAuthn, etc.); those are future
+  evidence plugins, not implicit guarantees of this release.
+
+## Compatibility
+
+Nullaosta `v0.1.0` is behavior-compatible with the service shipped in
+`permesso` 0.7.0. The `permesso-scan` artifact format is unchanged.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
