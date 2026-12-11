@@ -200,7 +200,7 @@ format. Generic applications use `app/profiles/generic.py`.
 On each machine that runs Permesso:
 
 ```bash
-pip install permesso==0.7.0
+pip install permesso==0.8.0
 curl -fsS https://nullaosta.example.org/.well-known/nullaosta.pub \
   -o nullaosta.pub
 permesso authority add nullaosta.pub --name nullaosta
